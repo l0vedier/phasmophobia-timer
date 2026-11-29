@@ -881,7 +881,13 @@ def _touch_apply_retry(disabled, tries=3):
     n = 0
     for i in range(max(1, tries)):
         n = _touch_apply(disabled)
-        if n > 0:
+        # 2026-11-29:用户遇到过一次「显示已禁用但触摸板还能用」——
+        # 扫一遍复核:有设备没到目标状态就当这轮没成功,继续重试。
+        try:
+            left = [(nm, di) for nm, di, off in _touch_scan() if bool(off) != bool(disabled)]
+        except Exception:
+            left = []
+        if n > 0 and not left:
             return n
         if i + 1 < tries:
             time.sleep(0.5 * (i + 1))
@@ -1381,7 +1387,7 @@ class SimpleGameTimer(object):
         # 2026-11-18 用户要求:托盘右键能「隐藏计时器」(锁屏/录屏时临时收起来)
         self._timer_shown = True
         # 2026-11-27 连点器:off / armed(预备) / running(连点中)
-        self._ac_enabled = True      # 托盘「启动连点器」总开关
+        self._ac_enabled = False     # 托盘「启动连点器」总开关(2026-11-29:启动默认关)
         self._ac_state = "off"
         self._ac_stop = threading.Event()
         self._ac_thread = None
@@ -3485,6 +3491,12 @@ class SimpleGameTimer(object):
             return
         self._ac_state = "running"
         self._ac_stop.clear()
+        # 连点期间要 1ms 定时精度,否则 time.sleep 会被系统按 15.6ms 对齐,
+        # 实际速度忽快忽慢(计时器没在跑时精度是还回去的,见 _sync_timer_resolution)
+        try:
+            _set_timer_precision(True)
+        except Exception:
+            pass
         # 进入连点:"预备"那条闪文要立刻让位给常驻的「连点」
         self._flash_until = 0.0
         self._update_status_label()
@@ -3548,6 +3560,10 @@ class SimpleGameTimer(object):
 
     def _ac_stop_now(self):
         self._ac_stop.set()
+        try:
+            self._sync_timer_resolution()   # 连点停了,按计时器状态还回精度
+        except Exception:
+            pass
         tid = getattr(self, "_ac_hook_tid", None)
         if tid:
             try:
@@ -3630,6 +3646,21 @@ class SimpleGameTimer(object):
     # ------------------------------------------------------------------
     # 触摸板 / 触摸屏开关(2026-11-09 用户点名)
     # ------------------------------------------------------------------
+    def _startup_disable_touch(self):
+        """启动后自动禁用触摸板(2026-11-29 用户要求:每次启动默认禁用)。
+
+        非管理员静默跳过(不闪「需要管理员权限」,免得每次启动弹一句);
+        已经禁用的话也跳过,避免无谓的设备重载。
+        """
+        try:
+            if self.mode != "both" or not _is_admin():
+                return
+            if _touch_any_disabled() or not _touch_scan():
+                return
+            self._set_touch_disabled(True)
+        except Exception:
+            pass
+
     def toggle_touch(self):
         if self.mode != "both":
             # 独立计时器 / 体力条没有这个功能(2026-11-09 用户点名只做二合一)
@@ -3911,17 +3942,35 @@ class SimpleGameTimer(object):
         self._refresh_hotkey_list()
         self._refresh_tweak_values()
 
-        # 无边框窗口系统不给摆位置:按内容算出尺寸,再水平居中、纵向偏上 1/3
-        # (比正中好看,也不会挡住任务栏)
+        # 普通窗口:Tk 的 geometry 坐标算的是**客户区**左上角,标题栏/边框在客户区
+        # 外面 —— 按客户区居中会整体往左上偏一个边框宽。
+        # ⚠️ 边框偏移必须**等窗口真的映射出来**才量得到:第一次打开时窗口还没
+        # 映射,winfo_rootx/winfo_x 都是 0,量出来偏移是 0 → 位置就偏左了
+        # (用户实测:第一次偏、第二次正常)。所以先定尺寸,再把居中的活丢到
+        # after() 里做,映射之后再量、再摆。
         win.update_idletasks()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
-        # 夹一下:内容变多之后 reqheight 可能超过屏幕高,(sh-h)//3 会算出**负数**,
-        # 窗口直接顶到屏幕上面去,标题栏都拖不到。至少留 8px。
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-        win.geometry("{}x{}+{}+{}".format(
-            min(w, sw - 16), min(h, sh - 16),
-            max(8, (sw - min(w, sw - 16)) // 2),
-            max(8, min((sh - h) // 3, sh - h - 16))))
+        w, h = min(w, sw - 16), min(h, sh - 16)
+        win.geometry("{}x{}".format(w, h))
+
+        def _center():
+            try:
+                if not win.winfo_exists():
+                    return
+                bx = max(0, win.winfo_rootx() - win.winfo_x())
+                by = max(0, win.winfo_rooty() - win.winfo_y())
+                outer_w = w + 2 * bx
+                outer_h = h + by + bx
+                x = max(8, (sw - outer_w) // 2 + bx)
+                y = max(8, (sh - outer_h) // 3 + by)
+                win.geometry("{}x{}+{}+{}".format(w, h, x, y))
+            except tk.TclError:
+                pass
+
+        win.after(1, _center)
+        win.after(60, _center)
+
         win.lift()
         win.focus_force()
         # 无边框也拦一下 Alt+F4:不拦的话窗口被系统直接销毁,self._capturing
@@ -4375,6 +4424,12 @@ class SimpleGameTimer(object):
 
     # ==================================================================
     def run(self):
+        # 2026-11-29 用户要求:每次启动默认禁用触摸板(等界面起来再动设备,
+        # 免得启动瞬间因为设备重载卡一下)
+        try:
+            self.root.after(1500, self._startup_disable_touch)
+        except tk.TclError:
+            pass
         self.root.mainloop()
 
 
