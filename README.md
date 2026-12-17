@@ -1,17 +1,14 @@
 # 恐鬼症工具 · Phasmophobia Tools
 
-给《恐鬼症》（Phasmophobia）用的桌面置顶浮窗：无边框、半透明、浮在游戏画面上，全局热键在游戏里直接按，不用切窗口。同一个代码库出两个成品，按需下载：
+给《恐鬼症》（Phasmophobia）用的桌面置顶浮窗：无边框、半透明、浮在游戏画面上，全局热键在游戏里直接按，不用切窗口。成品只有一个：
 
 | 成品 | 可执行文件 | 内容 | 配置文件 |
 |---|---|---|---|
-| **恐鬼症工具**（二合一） | `tools.exe` | 计时器 + 体力条 | `config.ini` |
-| **恐鬼症工具-计时器** | `timer.exe` | 只有计时器 | `timer.ini` |
+| **恐鬼症工具** | `tools.exe` | 计时器 + 第二计时器 + 秒表 + 体力条 + 连点器 | `config.ini` |
 
-两套设置各自独立，**两个工具可以同时开、互不干扰**。
+> 2026-11-15 起**不再单独出「体力条」版本**，2026-12-17 起**不再提供独立的「计时器」版本** —— 都只作为「恐鬼症工具」的一部分。下载在 Releases。
 
-> 2026-11-15 起**不再单独出「体力条」版本** —— 体力条只作为二合一里的一部分。下载在 Releases：每个成品一个 Release，按需取。
-
-**Phasmophobia Tools** is a frameless, always-on-top overlay for *Phasmophobia* on Windows. It ships as two builds: a combined round timer + stamina bar, and a timer-only build. Everything is driven by global hotkeys so nothing interrupts the game. Settings live in `%APPDATA%` and survive updates. Built with Python, tkinter and pynput.
+**Phasmophobia Tools** is a frameless, always-on-top overlay for *Phasmophobia* on Windows. Everything is driven by global hotkeys so nothing interrupts the game. Settings live in `%APPDATA%` and survive updates. Built with Python, tkinter and pynput.
 
 > 关键词 / Keywords：恐鬼症、恐鬼症计时器、恐鬼症体力条、恐鬼症猎杀计时、Phasmophobia、phasmophobia timer、stamina bar、hunt timer、speedrun timer、游戏计时器、桌面置顶计时器、Windows overlay、Python tkinter
 
@@ -20,7 +17,8 @@
 - **三个独立计时单元**：主计时器（一局的主计时）、第二计时器（事件计时，顺带算出「进攻 / 平静」；用不到可在托盘一键隐藏 + 停用）、独立秒表
 - **体力条**：包在计时器外侧的三段弧，读键盘真实按键算剩余体力（每段 = 1 秒冲刺；三格蓝、两格黄、一格红）
 - **触摸板开关**：`F8` 或托盘一键**停用触摸板/触摸屏设备**（鼠标照常，跟插没插鼠标无关），退出程序自动启用回来；要管理员权限，启动时弹一次 UAC
-- **全程全局热键**：`F1` `F2` `T` `R` `F3` `F6` `F8`、鼠标左右键、空格，游戏全屏里也能响应
+- **连点器**：托盘右键「启动连点器」总开关（默认关）+「连点器」窗口；两套预设（恐鬼症设置 / 现场设置）随时切换，可调一次点击次数、按下时长、点击间隔、循环间隔、循环组数；触发键支持任意普通键盘键和鼠标左/右/中/侧键（默认鼠标左键）
+- **全程全局热键**：`F1` `F2` `T` `R` `F3` `F6` `F8` `F10` `Y`、鼠标左右键、空格，游戏全屏里也能响应
 - **无边框置顶浮窗**：没有标题栏和关闭按钮，故意不碍事；可虚化，虚化期间误按不影响计时
 - **编辑模式**：托盘菜单里打勾，直接拖动挪位置、滚轮调字号 / 体力条大小
 - **托盘常驻**：右下角幽灵图标，右键出菜单，改完设置即刻生效；退出时会把托盘图标一起注销干净
@@ -39,11 +37,13 @@
 | `R` | 切换「主计时器 ↔ 秒表」显示 |
 | `F3` | 启用 / 停用（虚化）秒表，停用后按 `T` 不会启动 |
 | `F6` | 退出程序（可在设置里改） |
-| `F8` | 停用 / 恢复触摸板（触摸屏）设备：停用后触摸板完全不响应，鼠标不受影响；退出程序时自动恢复（**仅二合一工具，需管理员权限**） |
+| `F8` | 停用 / 恢复触摸板（触摸屏）设备：停用后触摸板完全不响应，鼠标不受影响；退出程序时自动恢复（**需管理员权限**） |
+| `F10` | 连点器总开关（激活 / 关闭，默认关） |
+| `Y` | 连点器预备 / 取消；预备后按触发键（默认鼠标左键）开始连点，再按触发键或 `Y` 停止 |
 
 体力条另有两个键：`F7` 归满（可在设置里改），`W` `A` `S` `D` / `Shift` / `C` 写死（识别移动、跑步、蹲下）。
 
-以上热键都能在托盘菜单「设置…」里改。完整说明见各成品的 `使用说明.md`。
+以上热键都能在托盘菜单「设置…」里改。完整说明见 `使用说明.md`。
 
 ## 运行
 
@@ -51,8 +51,7 @@
 
 ```bat
 pip install -r requirements.txt
-python entry_tools.py      :: 二合一
-python entry_timer.py      :: 只有计时器
+python entry_tools.py      :: 恐鬼症工具
 ```
 
 程序靠全局热键工作，需要**以管理员身份运行**（首次启动会自己请求提权）。
@@ -60,7 +59,6 @@ python entry_timer.py      :: 只有计时器
 ## 打包
 
 ```bat
-pyinstaller timer.spec     :: → dist\timer\timer.exe
 pyinstaller tools.spec     :: → dist\tools\tools.exe
 ```
 
@@ -68,7 +66,7 @@ pyinstaller tools.spec     :: → dist\tools\tools.exe
 
 ## 配置
 
-配置存在 `%APPDATA%\PhasmophobiaTimer\`（两个成品各一个 ini，见上表），**不在程序文件夹**——这样更新程序不会把设置一起换掉。托盘菜单里的「设置…」可以直接改透明度、字号、上限、体力条大小和所有热键，改完自动保存、即刻生效。想彻底恢复默认，删掉对应的 ini，下次启动自动重建。
+配置存在 `%APPDATA%\PhasmophobiaTimer\config.ini`，**不在程序文件夹**——这样更新程序不会把设置一起换掉。托盘菜单里的「设置…」可以直接改透明度、字号、上限、连点器参数、体力条开关和所有热键，改完自动保存、即刻生效。想彻底恢复默认，删掉 ini，下次启动自动重建。
 
 ## 许可
 

@@ -382,10 +382,37 @@ DEFAULTS = {
         "autoclick": "Y",
     },
     "Autoclick": {
-        # 一次「双击」里两下之间的间隔(毫秒)
+        # 当前使用哪套参数:game = 恐鬼症设置(在「设置…」窗口里改),
+        # live = 现场设置(在托盘「连点器」窗口里改)
+        "profile": "game",
+        # 旧版遗留键(只用来做一次迁移,见 _ac_migrate)
         "click_gap_ms": "40",
-        # 双击与双击之间的间隔(毫秒)
         "cycle_gap_ms": "60",
+        # 配置布局版本:1 = 旧版只有上面两个键;2 = 两套预设
+        "schema": "1",
+    },
+    # 连点器两套预设。键含义:
+    #   count    一组里连续点几次
+    #   press_ms 每次按下保持多久(毫秒)
+    #   gap_ms   同组里两下之间的松开时间(毫秒)
+    #   cycle_ms 两组之间的停顿(毫秒)
+    #   loops    一共点几组(0 = 不限,直到手动停)
+    #   trigger  触发键(鼠标键写 MOUSE_LEFT 等,键盘写 F1 / Y 等)
+    "AutoclickGame": {
+        "count": "2",
+        "press_ms": "40",
+        "gap_ms": "40",
+        "cycle_ms": "60",
+        "loops": "0",
+        "trigger": "MOUSE_LEFT",
+    },
+    "AutoclickLive": {
+        "count": "2",
+        "press_ms": "40",
+        "gap_ms": "40",
+        "cycle_ms": "60",
+        "loops": "0",
+        "trigger": "MOUSE_LEFT",
     },
     "Stamina": {
         # 1 = 显示体力条浮窗;0 = 隐藏(托盘菜单「显示体力条」改的就是这个)
@@ -1394,12 +1421,26 @@ class SimpleGameTimer(object):
         self._ac_emitting = False
         self._ac_last_emit = 0.0
         self._ac_hook_tid = None
+        self._ac_hook_thread = None
+        # 连点器窗口(托盘「连点器」打开)
+        self._ac_win = None
+        self._ac_tw = {}             # 连点器窗口的参数行(和设置窗口的 self._tw 分开存)
+        self._ac_profile_var = None
+        self._ac_enabled_var = None
+        self._ac_hint_var = None
+        self._ac_state_var = None
+        self._ac_trig_rows = {}      # "game" / "live" / "cur" -> 触发键那一行的控件
+        self._ac_capturing_trigger = False
+        self._ac_capture_key = ""
+        self._ac_capture_prof = None
+        self._ac_capture_seq = 0
         self._has_stamina = self.mode in ("both", "stamina")
 
         # 配置住用户目录(与程序文件夹分离);三套各有各的文件(timer.ini /
         # stamina.ini / config.ini),互不干扰。旧版放在程序旁边的会被接过来一次
         cfg_path, self._config_migrated = _resolve_config_path()
         self.cfg = Config(cfg_path)
+        self._ac_migrate()
 
         # ---- 触摸板 / 触摸屏 ----
         # 2026-11-09 用户定:**只做进二合一「恐鬼症工具」**,独立计时器 /
@@ -1574,6 +1615,11 @@ class SimpleGameTimer(object):
         self._sync_stamina()
         # 改键窗口开着时,外部手改 config.ini 也要跟着刷键帽(窗口没开时是空操作)
         self._refresh_hotkey_list()
+        # 连点器窗口/设置窗口的连点器参数也跟着刷
+        try:
+            self._ac_refresh_all()
+        except Exception:
+            pass
         self._apply_style()
 
         # 位置也跟配置走(手动改了 window_x / window_y 就立刻生效)
@@ -1888,29 +1934,29 @@ class SimpleGameTimer(object):
                 return
         except tk.TclError:
             return
-        w = 460
-        row_h = 28
+        w = 540
+        row_h = 32
         n = max(1, len(self._history))
-        h = min(640, 76 + row_h * n)
+        h = min(680, 82 + row_h * n)
         cv.delete("all")
-        cv.config(width=w, height=h, scrollregion=(0, 0, w, 76 + row_h * n))
+        cv.config(width=w, height=h, scrollregion=(0, 0, w, 82 + row_h * n))
 
         # 顶部:标题 + 条数
-        cv.create_text(16, 20, anchor="w", text="更改过程", fill=HK_TEXT,
-                       font=(FONT_FAMILY_STATUS, 11, "bold"))
-        cv.create_text(w - 16, 20, anchor="e",
+        cv.create_text(16, 18, anchor="w", text="更改过程", fill=HK_TEXT,
+                       font=(FONT_FAMILY_STATUS, 13, "bold"))
+        cv.create_text(w - 16, 18, anchor="e",
                        text="共 %d 条 · 右键关闭" % len(self._history),
-                       fill=HK_DIM, font=(FONT_FAMILY_STATUS, 8))
-        cv.create_line(16, 38, w - 16, 38, fill=HK_BORDER)
+                       fill=HK_DIM, font=(FONT_FAMILY_STATUS, 9))
+        cv.create_line(16, 44, w - 16, 44, fill=HK_BORDER)
 
         # 列头
-        cv.create_text(52, 48, anchor="w", text="改了什么", fill=HK_DIM,
-                       font=(FONT_FAMILY_STATUS, 8))
-        cv.create_text(w - 16, 48, anchor="e", text="窗口位置", fill=HK_DIM,
-                       font=(FONT_FAMILY_STATUS, 8))
+        cv.create_text(52, 58, anchor="w", text="改了什么", fill=HK_DIM,
+                       font=(FONT_FAMILY_STATUS, 9))
+        cv.create_text(w - 16, 58, anchor="e", text="窗口位置", fill=HK_DIM,
+                       font=(FONT_FAMILY_STATUS, 9))
 
         self._hist_rows_y = []
-        y = 66
+        y = 74
         for idx, ent in enumerate(self._history):
             is_cur = (idx == self._hist_pos)
             top = y
@@ -1924,11 +1970,11 @@ class SimpleGameTimer(object):
             # 序号
             cv.create_text(20, (top + bot) / 2, anchor="w", text="#%d" % idx,
                            fill=HK_ACCENT if is_cur else HK_DIM,
-                           font=(FONT_FAMILY_STATUS, 9, "bold" if is_cur else "normal"))
+                           font=(FONT_FAMILY_STATUS, 10, "bold" if is_cur else "normal"))
             # 描述
             cv.create_text(52, (top + bot) / 2, anchor="w", text=ent["desc"],
                            fill=HK_TEXT if not is_cur else HK_ACCENT,
-                           font=(FONT_FAMILY_STATUS, 9, "bold" if is_cur else "normal"))
+                           font=(FONT_FAMILY_STATUS, 10, "bold" if is_cur else "normal"))
             # 右侧:只有这一条改动里**真的动了位置**才显示坐标
             pos_keys = ent.get("keys") or set()
             show_pos = bool(pos_keys & _POS_KEYS)
@@ -2846,6 +2892,17 @@ class SimpleGameTimer(object):
                 return
             self._down_keys.add(name)
 
+            # ---- 连点器触发键捕获(优先于一切热键) ----
+            if getattr(self, "_ac_capturing_trigger", False):
+                if key == Key.esc:
+                    self.root.after(0, self._ac_cancel_trigger_capture)
+                    return
+                if name in self._held_keys:
+                    return
+                self._held_keys.add(name)
+                self.root.after(0, lambda n=name: self._ac_finish_trigger_capture(n))
+                return
+
             # ---- 捕获新按键 ----
             if self._capturing:
                 if key == Key.esc:
@@ -2858,6 +2915,24 @@ class SimpleGameTimer(object):
                 spec = "+".join(sorted(self._pressed_mods) + [name])
                 self.root.after(0, lambda s=spec: self._finish_capture(s))
                 return
+
+            # ---- 连点器触发键(键盘) ----
+            # 触发键可以设成任何普通键(不止鼠标左键)。如果它正好和连点器
+            # 自己的热键重复,就交给热键那条路处理,免得一次按键做两件事。
+            if (self._ac_enabled and self._ac_state in ("armed", "running")
+                    and name == self._ac_trigger()):
+                _is_hot = False
+                for _a in ("autoclick", "autoclick_enable"):
+                    _w, _b = self.hotkeys.get(_a, (frozenset(), None))
+                    if _b == name:
+                        _is_hot = True
+                        break
+                if not _is_hot:
+                    if name in self._held_keys:
+                        return
+                    self._held_keys.add(name)
+                    self.root.after(0, self._ac_trigger_fired)
+                    return
 
             # ---- 正常派发 ----
             # 不做全局去重:按住热键不放,系统会持续补发 press 事件,热键就跟着
@@ -2919,22 +2994,30 @@ class SimpleGameTimer(object):
         # 连点器自己发出来的点击不要再喂回监听器(否则会和热键/连点打架)
         if self._ac_emitting:
             return
-        # 预备状态下按左键 → 开始连点(这一下本身仍然正常传给游戏)
+        # 触发键捕获:捕获期间鼠标键只用于设定,不派发其它热键
+        if getattr(self, "_ac_capturing_trigger", False):
+            if (pressed
+                    and time.monotonic() >= getattr(self, "_ac_capture_guard", 0.0)):
+                nm = base_mouse_name(button)
+                if nm is not None:
+                    self.root.after(0, lambda n=nm: self._ac_finish_trigger_capture(n))
+            return
         # 连点中:用户点左键 = 停止连点(由低层钩子 _ac_hook_thread 判定,
         # 这里只把事件挡掉,免得它再触发别的热键)
         if (getattr(self, "_ac_enabled", True) and self._ac_state == "running"
                 and button == MouseButton.left):
             return
-        if (pressed and getattr(self, "_ac_enabled", True)
-                and self._ac_state == "armed"
-                and button == MouseButton.left and not self.edit_mode
-                and not self._capturing):
-            self.root.after(0, self._ac_start)
         if not pressed or self.edit_mode:
             # 编辑模式下交给 tkinter 自己处理拖动和右键退出
             return
         name = base_mouse_name(button)
         if name is None:
+            return
+        # 预备 / 连点中,按下的正好是触发键 → 这一下只归连点器(启停由低层
+        # 钩子 _ac_hook_thread 负责),不再派发给别的鼠标热键
+        if (getattr(self, "_ac_enabled", True)
+                and self._ac_state in ("armed", "running")
+                and name == self._ac_trigger()):
             return
 
         # ---- 捕获新按键 ----
@@ -3399,6 +3482,10 @@ class SimpleGameTimer(object):
                 pystray.MenuItem("启动连点器",
                                  lambda: self._tray_call(self.toggle_ac_enabled),
                                  checked=lambda item: self._ac_enabled))
+            # 2026-12-17 连点器窗口:快速切两套预设 / 现场改参数
+            items.append(
+                pystray.MenuItem("连点器",
+                                 lambda: self._tray_call(self._open_ac_window)))
         # 2026-11-09 用户点名:玩游戏时老是误碰触摸板/屏,要能临时关掉再开回来。
         # 只做进二合一(用户点名「只需要做工具的,其他的不用增加这个功能」)。
         # checked 和别的勾一样是**重建菜单时**求值,toggle 完要 _refresh_tray。
@@ -3460,10 +3547,237 @@ class SimpleGameTimer(object):
             pass
 
     # ------------------------------------------------------------------
-    # 连点器(2026-11-27)
+    # 连点器(2026-11-27;2026-12-17 两套预设 + 可改触发键 + 连点器窗口)
     # ------------------------------------------------------------------
+    # 数值项定义:设置窗口(改「恐鬼症设置」)和连点器窗口(改当前那套)共用
+    _AC_FIELDS = (
+        # key, 显示名, 单位, 下限, 上限, 步进, 默认
+        ("count", "一次点击次数", "次", 1, 10, 1, 2),
+        ("press_ms", "按下时长", "毫秒", 10, 200, 5, 40),
+        ("gap_ms", "点击间隔", "毫秒", 5, 500, 5, 40),
+        ("cycle_ms", "循环间隔", "毫秒", 5, 2000, 10, 60),
+        ("loops", "循环组数(0=不限)", "组", 0, 9999, 1, 0),
+    )
+
+    def _ac_migrate(self):
+        """旧版 [Autoclick] click_gap_ms / cycle_gap_ms → 两套新预设(只跑一次)。"""
+        try:
+            if self.cfg.get("Autoclick", "schema") == "2":
+                return
+        except Exception:
+            pass
+        try:
+            old_gap = self.cfg.get_int("Autoclick", "click_gap_ms")
+        except Exception:
+            old_gap = 40
+        try:
+            old_cyc = self.cfg.get_int("Autoclick", "cycle_gap_ms")
+        except Exception:
+            old_cyc = 60
+        old_gap = max(5, min(500, old_gap))
+        old_cyc = max(5, min(2000, old_cyc))
+        for sec in ("AutoclickGame", "AutoclickLive"):
+            self.cfg.set(sec, "count", 2)
+            self.cfg.set(sec, "press_ms", old_gap)
+            self.cfg.set(sec, "gap_ms", old_gap)
+            self.cfg.set(sec, "cycle_ms", old_cyc)
+            self.cfg.set(sec, "loops", 0)
+            self.cfg.set(sec, "trigger", "MOUSE_LEFT")
+        self.cfg.set("Autoclick", "schema", 2)
+        self.cfg.save()
+
+    def _ac_profile(self):
+        """当前用哪套设置:game(恐鬼症设置)/ live(现场设置)。"""
+        try:
+            p = (self.cfg.get("Autoclick", "profile") or "game").strip().lower()
+        except Exception:
+            p = "game"
+        return "live" if p == "live" else "game"
+
+    @staticmethod
+    def _ac_sec(prof):
+        return "AutoclickLive" if prof == "live" else "AutoclickGame"
+
+    def _ac_val(self, prof, key, lo, hi, default):
+        sec = self._ac_sec(prof or self._ac_profile())
+        try:
+            v = self.cfg.get_int(sec, key)
+        except Exception:
+            v = default
+        return max(lo, min(hi, v))
+
+    def _ac_set_val(self, prof, key, lo, hi, value):
+        sec = self._ac_sec(prof or self._ac_profile())
+        self._tweak_set(sec, key, max(lo, min(hi, int(value))))
+
+    def _ac_spec(self, prof, key, field, unit, lo, hi, step, default):
+        """给 _build_tweak_row 用的 spec。prof=None = 当前激活的那套。"""
+        return {
+            "key": "ac_%s_%s" % (prof or "cur", key),
+            "field": field, "unit": unit, "lo": lo, "hi": hi,
+            "val": lambda: self._ac_val(prof, key, lo, hi, default),
+            "step": lambda d: self._ac_set_val(
+                prof, key, lo, hi,
+                self._ac_val(prof, key, lo, hi, default) + d * step),
+            "set": lambda v: self._ac_set_val(prof, key, lo, hi, v),
+        }
+
+    def _ac_trigger(self, prof=None):
+        """触发键的基名(不带修饰键):MOUSE_LEFT / Y / F1 …"""
+        sec = self._ac_sec(prof or self._ac_profile())
+        try:
+            t = (self.cfg.get(sec, "trigger") or "MOUSE_LEFT").strip().upper()
+        except Exception:
+            t = "MOUSE_LEFT"
+        _m, base = spec_to_parts(t)
+        return base or "MOUSE_LEFT"
+
+    def _ac_state_text(self):
+        if not self._ac_enabled:
+            return "未激活"
+        if self._ac_state == "armed":
+            return "预备"
+        if self._ac_state == "running":
+            return "连点中"
+        return "已激活"
+
+    def _ac_refresh_all(self):
+        """连点器窗口/托盘状态同步(窗口没开时是空操作)。"""
+        try:
+            if self._ac_enabled_var is not None:
+                self._ac_enabled_var.set(bool(self._ac_enabled))
+        except Exception:
+            pass
+        try:
+            if self._ac_profile_var is not None:
+                self._ac_profile_var.set(self._ac_profile())
+        except Exception:
+            pass
+        try:
+            if self._ac_state_var is not None:
+                self._ac_state_var.set("状态: " + self._ac_state_text())
+        except Exception:
+            pass
+        self._refresh_tweak_values()
+        self._ac_refresh_trigger_rows()
+
+    def _ac_refresh_trigger_rows(self):
+        for key, r in list(self._ac_trig_rows.items()):
+            try:
+                if not r["chip_text"].winfo_exists():
+                    self._ac_trig_rows.pop(key, None)
+                    continue
+            except tk.TclError:
+                self._ac_trig_rows.pop(key, None)
+                continue
+            cap = (self._ac_capturing_trigger
+                   and self._ac_capture_key == key
+                   and r["row"].winfo_exists())
+            if cap:
+                r["chip"].config(bg=HK_ACCENT)
+                r["chip_text"].config(text="请按键…", font=_chip_font(""),
+                                      bg=HK_ACCENT, fg=HK_BG)
+                r["name"].config(fg=HK_ACCENT)
+            else:
+                name = self._ac_trigger(r["prof"])
+                text = SPEC_DISPLAY.get(name, name)
+                r["chip"].config(bg=HK_BORDER)
+                r["chip_text"].config(text=text, font=_chip_font(text),
+                                      bg=HK_CHIP_BG, fg=HK_CHIP_TEXT)
+                r["name"].config(fg=HK_TEXT)
+
+    def _build_trigger_row(self, parent, prof=None):
+        """一行「触发键」+ 右侧键帽;点一下进入捕获(按任意键盘键/鼠标键)。"""
+        key = "cur" if prof is None else prof
+        row = tk.Frame(parent, bg=HK_BG)
+        row.pack(fill="x")
+        name = tk.Label(row, text="触发键", bg=HK_BG, fg=HK_TEXT, cursor="hand2",
+                        font=(FONT_FAMILY_STATUS, 10), anchor="w")
+        name.pack(side="left", padx=(15, 8), pady=6)
+        chip = tk.Frame(row, bg=HK_BORDER, cursor="hand2")
+        chip.pack(side="right", padx=(8, 14))
+        chip_text = tk.Label(chip, text="", bg=HK_CHIP_BG, fg=HK_CHIP_TEXT,
+                             cursor="hand2", font=_chip_font(""), padx=9, pady=2)
+        chip_text.pack(padx=1, pady=1)
+        self._ac_trig_rows[key] = {"row": row, "name": name, "chip": chip,
+                                   "chip_text": chip_text, "prof": prof}
+        # 只有看得见的「触发键」文字和右侧键帽能点 —— 整行是一条 fill="x" 的空白条,
+        # 点中间空白也会触发捕获,范围比看起来大太多
+        for w in (name, chip, chip_text):
+            w.bind("<Button-1>", lambda e, p=prof: self._ac_begin_trigger_capture(p))
+        self._ac_refresh_trigger_rows()
+
+    def _ac_set_hint(self, text):
+        key = getattr(self, "_ac_capture_key", "")
+        try:
+            if key == "cur":
+                if self._ac_hint_var is not None:
+                    self._ac_hint_var.set(text)
+                if self._hotkey_hint is not None:
+                    self._hotkey_hint.set("")
+            else:
+                if self._hotkey_hint is not None:
+                    self._hotkey_hint.set(text)
+                if self._ac_hint_var is not None:
+                    self._ac_hint_var.set("")
+        except Exception:
+            pass
+
+    def _ac_begin_trigger_capture(self, prof=None):
+        if self._capturing or getattr(self, "_ac_capturing_trigger", False):
+            return
+        # 刚完成一次捕获时,把"点键帽选中的那一下"里迟到的 Tk 点击挡掉 ——
+        # pynput 的鼠标监听回调可能先跑(root.after 排到 Tk 事件前面)把捕获
+        # 结束掉,紧接着 Tk 再派发同一个 WM_LBUTTONDOWN 给键帽 → 又开一次捕获,
+        # 结果永远停在「请按键…」。完成后的 0.35 秒内不重新开始。
+        if time.monotonic() - getattr(self, "_ac_finish_t", -999.0) < 0.35:
+            return
+        key = "cur" if prof is None else prof
+        self._ac_capture_seq += 1
+        seq = self._ac_capture_seq
+        self._ac_capturing_trigger = True
+        self._ac_capture_key = key
+        self._ac_capture_prof = prof
+        # 点键帽的那一下左键会同时被 pynput 的鼠标监听看到(异步,可能晚于
+        # 这里才开始)。不挡掉的话它会被当成"新键"立刻把捕获结束成鼠标左键,
+        # 别的键/鼠标键就设不进去了。留一小段冷却,这期间的人手点击不算。
+        self._ac_capture_guard = time.monotonic() + 0.25
+        self._ac_set_hint("请按下新键… (Esc 取消)")
+        self._ac_refresh_trigger_rows()
+        # 8 秒没按就自动取消(和热键捕获一样)
+        try:
+            self.root.after(8000, lambda s=seq: (
+                self._ac_cancel_trigger_capture()
+                if self._ac_capturing_trigger and self._ac_capture_seq == s else None))
+        except Exception:
+            pass
+
+    def _ac_cancel_trigger_capture(self):
+        if not getattr(self, "_ac_capturing_trigger", False):
+            return
+        self._ac_capture_seq += 1
+        self._ac_capturing_trigger = False
+        self._ac_set_hint("")
+        self._ac_refresh_trigger_rows()
+
+    def _ac_finish_trigger_capture(self, name):
+        if not getattr(self, "_ac_capturing_trigger", False):
+            return
+        prof = self._ac_capture_prof
+        self._ac_capture_seq += 1
+        self._ac_capturing_trigger = False
+        self._ac_finish_t = time.monotonic()
+        if name and name != "ESC":
+            sec = self._ac_sec(prof or self._ac_profile())
+            self.cfg.set(sec, "trigger", name)
+            self.cfg.save()
+            self._ac_set_hint("已设为 " + SPEC_DISPLAY.get(name, name))
+        else:
+            self._ac_set_hint("")
+        self._ac_refresh_trigger_rows()
+
     def toggle_ac_enabled(self):
-        """托盘「启动连点器」:取消勾 = 连点器完全失效(Y 也不响应)。"""
+        """托盘「启动连点器」/连点器窗口勾选:取消勾 = 连点器完全失效(Y 也不响应)。"""
         self._ac_enabled = not self._ac_enabled
         if not self._ac_enabled:
             self._ac_stop_now()
@@ -3472,6 +3786,7 @@ class SimpleGameTimer(object):
         else:
             self._flash_status("已激活")
         self._refresh_tray()
+        self._ac_refresh_all()
 
     def toggle_autoclick(self):
         """热键:off → armed(预备) → off。连点中按一下也是取消。"""
@@ -3480,11 +3795,25 @@ class SimpleGameTimer(object):
         if self._ac_state == "off":
             self._ac_state = "armed"
             self._flash_status("预备")
+            # 预备阶段就要挂鼠标钩子:触发键可能是任意鼠标键(左/右/中/侧键)
+            self._ac_hook_start()
         else:
             self._ac_stop_now()
             self._ac_state = "off"
             self._flash_status("取消")
         self._refresh_tray()
+        self._ac_refresh_all()
+
+    def _ac_hook_start(self):
+        t = self._ac_hook_thread
+        if t is not None and t.is_alive():
+            return
+        self._ac_hook_tid = None
+        self._ac_hook_gen = getattr(self, "_ac_hook_gen", 0) + 1
+        gen = self._ac_hook_gen
+        t = threading.Thread(target=self._ac_hook_thread, daemon=True, args=(gen,))
+        self._ac_hook_thread = t
+        t.start()
 
     def _ac_start(self):
         if self._ac_state != "armed":
@@ -3502,14 +3831,14 @@ class SimpleGameTimer(object):
         self._update_status_label()
         self._ac_thread = threading.Thread(target=self._ac_loop, daemon=True)
         self._ac_thread.start()
-        # 低层鼠标钩子:只干一件事 —— 分辨"人手点的左键",据此停止连点。
+        # 低层鼠标钩子:人手按下的鼠标键(触发键)才算,注入的(连点自己发的)不算。
         # pynput 拿不到 LLMHF_INJECTED 标志,所以自己挂一个 WH_MOUSE_LL。
-        self._ac_hook_tid = None
-        threading.Thread(target=self._ac_hook_thread, daemon=True).start()
+        self._ac_hook_start()
         self._refresh_tray()
+        self._ac_refresh_all()
 
-    def _ac_hook_thread(self):
-        """WH_MOUSE_LL:人手按下的左键 → 停止连点;注入的(连点自己发的)不算。"""
+    def _ac_hook_thread(self, gen=0):
+        """WH_MOUSE_LL:人手按下鼠标键 → 如果是触发键就开/停连点;注入的不算。"""
         import ctypes
         from ctypes import wintypes
 
@@ -3523,16 +3852,33 @@ class SimpleGameTimer(object):
         u = ctypes.windll.user32
         k = ctypes.windll.kernel32
         try:
-            self._ac_hook_tid = k.GetCurrentThreadId()
+            tid = k.GetCurrentThreadId()
         except Exception:
             return
+        # 线程还没起来就被叫停的情况:代次对不上直接撤,别挂一个没人管的钩子
+        if gen != getattr(self, "_ac_hook_gen", gen):
+            return
+        self._ac_hook_tid = tid
 
         def proc(nCode, wParam, lParam):
             try:
-                if nCode == 0 and wParam == 0x0201:        # WM_LBUTTONDOWN
+                if nCode == 0:
                     info = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                     if not (info.flags & 0x01):            # 0x01 = LLMHF_INJECTED
-                        self.root.after(0, self._ac_user_stop)
+                        nm = None
+                        if wParam == 0x0201:               # WM_LBUTTONDOWN
+                            nm = "MOUSE_LEFT"
+                        elif wParam == 0x0204:             # WM_RBUTTONDOWN
+                            nm = "MOUSE_RIGHT"
+                        elif wParam == 0x0207:             # WM_MBUTTONDOWN
+                            nm = "MOUSE_MIDDLE"
+                        elif wParam == 0x020B:             # WM_XBUTTONDOWN
+                            nm = ("MOUSE_X1" if ((info.mouseData >> 16) & 0xFFFF) == 1
+                                  else "MOUSE_X2")
+                        if (nm and self._ac_enabled
+                                and self._ac_state in ("armed", "running")
+                                and nm == self._ac_trigger()):
+                            self.root.after(0, self._ac_trigger_fired)
             except Exception:
                 pass
             return u.CallNextHookEx(None, nCode, wParam, lParam)
@@ -3550,13 +3896,32 @@ class SimpleGameTimer(object):
         except Exception:
             pass
 
+    def _ac_trigger_fired(self):
+        """触发键按下:预备中 → 开始连点;连点中 → 停止。"""
+        if not self._ac_enabled:
+            return
+        if self._ac_state == "armed":
+            self._ac_start()
+        elif self._ac_state == "running":
+            self._ac_user_stop()
+
     def _ac_user_stop(self):
-        """用户自己点一下左键 → 停掉连点(回到 off)。"""
+        """触发键(人手) → 停掉连点(回到 off)。"""
         if self._ac_state != "running":
             return
         self._ac_stop_now()
         self._flash_status("取消")
         self._refresh_tray()
+        self._ac_refresh_all()
+
+    def _ac_loops_done(self):
+        """点满 loops 组 → 自动停掉。"""
+        if self._ac_state != "running":
+            return
+        self._ac_stop_now()
+        self._flash_status("完成")
+        self._refresh_tray()
+        self._ac_refresh_all()
 
     def _ac_stop_now(self):
         self._ac_stop.set()
@@ -3570,6 +3935,15 @@ class SimpleGameTimer(object):
                 ctypes.windll.user32.PostThreadMessageW(tid, 0x0012, 0, 0)  # WM_QUIT
             except Exception:
                 pass
+        self._ac_hook_gen = getattr(self, "_ac_hook_gen", 0) + 1
+        self._ac_hook_tid = None
+        th = self._ac_hook_thread
+        self._ac_hook_thread = None
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            try:
+                th.join(timeout=0.5)
+            except Exception:
+                pass
         self._ac_state = "off"
         t = self._ac_thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
@@ -3577,30 +3951,45 @@ class SimpleGameTimer(object):
         self._ac_thread = None
 
     def _ac_loop(self):
-        """双击 → 停 → 双击 …直到被叫停。间隔全部读配置,可以手改。"""
-        try:
-            gap = max(5, self.cfg.get_int("Autoclick", "click_gap_ms")) / 1000.0
-        except Exception:
-            gap = 0.04
-        try:
-            cycle = max(5, self.cfg.get_int("Autoclick", "cycle_gap_ms")) / 1000.0
-        except Exception:
-            cycle = 0.06
+        """按当前那套预设:每组 count 次点击(按下 press / 松开 gap),组间停 cycle;
+        loops > 0 时点满自动结束,否则一直循环直到被叫停。"""
+        prof = self._ac_profile()
+        count = self._ac_val(prof, "count", 1, 10, 2)
+        press = self._ac_val(prof, "press_ms", 10, 200, 40) / 1000.0
+        gap = self._ac_val(prof, "gap_ms", 5, 500, 40) / 1000.0
+        cycle = self._ac_val(prof, "cycle_ms", 5, 2000, 60) / 1000.0
+        loops = self._ac_val(prof, "loops", 0, 9999, 0)
         m = MouseController()
+        done = 0
         while not self._ac_stop.is_set():
             self._ac_emitting = True
             try:
-                for _ in range(2):
+                for i in range(count):
                     self._ac_last_emit = time.time()
                     m.press(MouseButton.left)
-                    time.sleep(gap)
+                    if self._ac_stop.wait(press):
+                        break
                     self._ac_last_emit = time.time()
                     m.release(MouseButton.left)
-                    time.sleep(gap)
+                    if i < count - 1 and self._ac_stop.wait(gap):
+                        break
             except Exception:
                 pass
             finally:
+                try:
+                    m.release(MouseButton.left)
+                except Exception:
+                    pass
                 self._ac_emitting = False
+            if self._ac_stop.is_set():
+                break
+            done += 1
+            if loops > 0 and done >= loops:
+                try:
+                    self.root.after(0, self._ac_loops_done)
+                except Exception:
+                    pass
+                break
             if self._ac_stop.wait(cycle):
                 break
 
@@ -3718,7 +4107,7 @@ class SimpleGameTimer(object):
         else:
             # 失败也别自作主张改 _touch_off:设备到底什么状态,_touch_scan 说了算
             self._touch_off = _touch_any_disabled()
-            self._flash_status("切换失败,再点一次试试", 2600)
+            self._flash_status("失败", 3000)
         self._refresh_tray()
 
     def _flash_status(self, text, ms=1600):
@@ -3782,6 +4171,155 @@ class SimpleGameTimer(object):
     # 独立透明度小窗已删(2026-10-14):并进「修改」窗口的「外观」区,
     # 托盘菜单也只剩一个「修改…」。别照着旧记忆重建这个窗口。
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # 连点器窗口(2026-12-17):托盘右键 →「连点器」。快速切换两套预设、
+    # 现场改参数 / 触发键。恐鬼症设置的具体数值在「设置…」窗口里改。
+    # ------------------------------------------------------------------
+    def _open_ac_window(self):
+        if self._ac_win and self._ac_win.winfo_exists():
+            self._ac_win.deiconify()
+            self._ac_refresh_all()
+            self._ac_win.lift()
+            self._ac_win.focus_force()
+            return
+
+        win = tk.Toplevel(self.root)
+        self._ac_win = win
+        win.title("连点器")
+        win.configure(bg=HK_BG)
+        win.resizable(False, False)
+
+        body = tk.Frame(win, bg=HK_BG)
+        body.pack(fill="both", expand=True)
+
+        def _focus_watch(_ev=None):
+            def check():
+                try:
+                    if not win.winfo_exists() or self._ac_capturing_trigger:
+                        return
+                    frame = int(win.wm_frame(), 16)
+                    fg = ctypes.windll.user32.GetForegroundWindow()
+                    root_hwnd = ctypes.windll.user32.GetAncestor(fg, 2)  # GA_ROOT
+                    if fg in (frame, root_hwnd):
+                        return
+                    win.iconify()
+                except Exception:
+                    pass
+            win.after(150, check)
+
+        win.bind("<FocusOut>", _focus_watch)
+
+        def sec_header(txt):
+            tk.Label(body, text=txt, bg=HK_BG, fg=HK_DIM,
+                     font=(FONT_FAMILY_STATUS, 9)).pack(anchor="w", padx=15, pady=(12, 3))
+
+        try:
+            _en = SPEC_DISPLAY.get(self.cfg.get("Hotkeys", "autoclick_enable"), "")
+            _ac = SPEC_DISPLAY.get(self.cfg.get("Hotkeys", "autoclick"), "")
+        except Exception:
+            _en, _ac = "", ""
+        tk.Label(body,
+                 text="按 {} 开/关 · 按 {} 预备/取消 · 预备后按触发键开始".format(
+                     _en or "热键", _ac or "热键"),
+                 bg=HK_BG, fg=HK_DIM, font=(FONT_FAMILY_STATUS, 9),
+                 wraplength=300, justify="left").pack(anchor="w", padx=15, pady=(10, 0))
+
+        self._ac_enabled_var = tk.BooleanVar(value=bool(self._ac_enabled))
+        tk.Checkbutton(body, text="启动连点器", variable=self._ac_enabled_var,
+                       bg=HK_BG, fg=HK_TEXT, selectcolor=HK_BG,
+                       activebackground=HK_BG, activeforeground=HK_TEXT,
+                       font=(FONT_FAMILY_STATUS, 10), bd=0, highlightthickness=0,
+                       command=self._ac_on_enable_check).pack(anchor="w", padx=15, pady=(8, 0))
+
+        sec_header("当前使用的设置")
+        self._ac_profile_var = tk.StringVar(value=self._ac_profile())
+        rf = tk.Frame(body, bg=HK_BG)
+        rf.pack(fill="x", padx=15, pady=(0, 2))
+        for val, text in (("game", "恐鬼症设置"), ("live", "现场设置")):
+            tk.Radiobutton(rf, text=text, value=val, variable=self._ac_profile_var,
+                           bg=HK_BG, fg=HK_TEXT, selectcolor=HK_BG,
+                           activebackground=HK_BG, activeforeground=HK_TEXT,
+                           font=(FONT_FAMILY_STATUS, 10), bd=0, highlightthickness=0,
+                           command=self._ac_on_profile_change).pack(side="left", padx=(0, 16))
+        tk.Label(body, text="恐鬼症设置在「设置…」里改,现场设置在这里改",
+                 bg=HK_BG, fg=HK_DIM,
+                 font=(FONT_FAMILY_STATUS, 9)).pack(anchor="w", padx=15, pady=(0, 0))
+
+        sec_header("参数")
+        self._ac_tw = {}
+        self._ac_trig_rows.pop("cur", None)
+        for _k, _f, _u, _lo, _hi, _st, _df in self._AC_FIELDS:
+            self._build_tweak_row(body, self._ac_spec(
+                None, _k, _f, _u, _lo, _hi, _st, _df), store=self._ac_tw)
+        self._build_trigger_row(body, None)
+
+        self._ac_state_var = tk.StringVar(value="状态: " + self._ac_state_text())
+        tk.Label(body, textvariable=self._ac_state_var, bg=HK_BG, fg=HK_ACCENT,
+                 font=(FONT_FAMILY_STATUS, 10, "bold")).pack(anchor="w", padx=15, pady=(8, 0))
+
+        self._ac_hint_var = tk.StringVar(value="")
+        tk.Label(body, textvariable=self._ac_hint_var, bg=HK_BG, fg=HK_WARN,
+                 font=(FONT_FAMILY_STATUS, 10, "bold")).pack(anchor="w", padx=15, pady=(4, 10))
+
+        # 普通窗口:和设置窗口一样,点到别的窗口就最小化;居中也是等映射后再量边框
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w, h = min(w, sw - 16), min(h, sh - 16)
+        win.geometry("{}x{}".format(w, h))
+
+        def _center():
+            try:
+                if not win.winfo_exists():
+                    return
+                bx = max(0, win.winfo_rootx() - win.winfo_x())
+                by = max(0, win.winfo_rooty() - win.winfo_y())
+                outer_w = w + 2 * bx
+                outer_h = h + by + bx
+                x = max(8, (sw - outer_w) // 2 + bx)
+                y = max(8, (sh - outer_h) // 3 + by)
+                win.geometry("{}x{}+{}+{}".format(w, h, x, y))
+            except tk.TclError:
+                pass
+
+        win.after(1, _center)
+        win.after(60, _center)
+        win.lift()
+        win.focus_force()
+        win.protocol("WM_DELETE_WINDOW", self._close_ac_window)
+
+    def _close_ac_window(self):
+        if (getattr(self, "_ac_capturing_trigger", False)
+                and getattr(self, "_ac_capture_key", "") == "cur"):
+            self._ac_cancel_trigger_capture()
+        self._commit_editing_entry()
+        self._ac_tw = {}
+        self._ac_trig_rows.pop("cur", None)
+        self._ac_profile_var = None
+        self._ac_enabled_var = None
+        self._ac_hint_var = None
+        self._ac_state_var = None
+        if self._ac_win and self._ac_win.winfo_exists():
+            self._ac_win.destroy()
+        self._ac_win = None
+
+    def _ac_on_enable_check(self):
+        if self._ac_enabled_var is None:
+            return
+        want = bool(self._ac_enabled_var.get())
+        if want != self._ac_enabled:
+            self.toggle_ac_enabled()
+
+    def _ac_on_profile_change(self):
+        if self._ac_profile_var is None:
+            return
+        self._commit_editing_entry()
+        prof = "live" if self._ac_profile_var.get() == "live" else "game"
+        self.cfg.set("Autoclick", "profile", prof)
+        self.cfg.save()
+        self._refresh_tweak_values()
+        self._ac_refresh_trigger_rows()
 
     # ------------------------------------------------------------------
     # 「修改」窗口 —— 外观(透明度/字号)+ 计时(上限)+ 热键,2026-10-14 合并
@@ -3898,22 +4436,14 @@ class SimpleGameTimer(object):
                                            "toggle_stopwatch_view"))
 
             sec_header("连点器")
-            self._build_tweak_row(body, {
-                "key": "ac_click_gap", "field": "双击内间隔", "unit": "毫秒",
-    "lo": 5, "hi": 500,
-                "val": lambda: self.cfg.get_int("Autoclick", "click_gap_ms"),
-                "step": lambda d: self._tweak_set("Autoclick", "click_gap_ms",
-                                                  max(5, min(500, self.cfg.get_int("Autoclick", "click_gap_ms") + d * 5))),
-                "set": lambda v: self._tweak_set("Autoclick", "click_gap_ms", v),
-            })
-            self._build_tweak_row(body, {
-                "key": "ac_cycle_gap", "field": "双击间隔", "unit": "毫秒",
-    "lo": 5, "hi": 1000,
-                "val": lambda: self.cfg.get_int("Autoclick", "cycle_gap_ms"),
-                "step": lambda d: self._tweak_set("Autoclick", "cycle_gap_ms",
-                                                  max(5, min(1000, self.cfg.get_int("Autoclick", "cycle_gap_ms") + d * 10))),
-                "set": lambda v: self._tweak_set("Autoclick", "cycle_gap_ms", v),
-            })
+            # 这里改的是「恐鬼症设置」;「现场设置」在托盘「连点器」窗口里改
+            for _k, _f, _u, _lo, _hi, _st, _df in self._AC_FIELDS:
+                self._build_tweak_row(body, self._ac_spec(
+                    "game", _k, _f, _u, _lo, _hi, _st, _df))
+            self._build_trigger_row(body, "game")
+            tk.Label(body, text="现场设置在托盘「连点器」窗口里改",
+                     bg=HK_BG, fg=HK_DIM,
+                     font=(FONT_FAMILY_STATUS, 9)).pack(anchor="w", padx=15, pady=(0, 2))
             self._build_hotkey_rows(body, ("autoclick_enable", "autoclick"))
 
             if self._has_stamina:
@@ -4055,20 +4585,24 @@ class SimpleGameTimer(object):
         self._update_status_label()
 
     def _refresh_tweak_values(self):
-        """把三个分区里所有参数行的数值重新读一遍(改完全局设置后调用)。
+        """把设置窗口 / 连点器窗口里所有参数行的数值重新读一遍。
 
         每行的内容 = 值 + 单位(见 _fmt_tweak)。⚠️ 正在打字的输入框**跳过** ——
         否则旁边改个别的设置就把没提交的输入冲掉了;提交路径(commit /
         _commit_editing_entry)自己会把规范化后的值写回去。
         """
-        for r in self._tw.values():
-            w = r["val"]
-            if not w.winfo_exists():
-                continue
-            if w.focus_get() is w:
-                continue
-            w.delete(0, "end")
-            w.insert(0, self._fmt_tweak(r["spec"]))
+        for store in (self._tw, getattr(self, "_ac_tw", {})):
+            for r in list(store.values()):
+                w = r["val"]
+                try:
+                    if not w.winfo_exists():
+                        continue
+                    if w.focus_get() is w:
+                        continue
+                    w.delete(0, "end")
+                    w.insert(0, self._fmt_tweak(r["spec"]))
+                except tk.TclError:
+                    continue
         self._tw_file = None
 
     @staticmethod
@@ -4082,15 +4616,19 @@ class SimpleGameTimer(object):
         按 −/+ 之前、关设置窗口之前都会先扫一遍 —— 否则半截输入(比如已经
         打好的「200」还没回车)会被步进或关窗吞掉。
         """
-        for r in self._tw.values():
-            w = r["val"]
-            if not w.winfo_exists():
-                continue
-            if w.focus_get() is w:
-                r["commit"]()
-                return
+        for store in (self._tw, getattr(self, "_ac_tw", {})):
+            for r in list(store.values()):
+                w = r["val"]
+                try:
+                    if not w.winfo_exists():
+                        continue
+                    if w.focus_get() is w:
+                        r["commit"]()
+                        return
+                except tk.TclError:
+                    continue
 
-    def _build_tweak_row(self, parent, spec):
+    def _build_tweak_row(self, parent, spec, store=None):
         """一行参数:左名称 + 右「− 输入框 +」。
 
         四行都是输入框(2026-10-15 用户点名):内容 = 值 + 单位一整段(如
@@ -4125,7 +4663,7 @@ class SimpleGameTimer(object):
                 # config 脱节。焦点直接还给窗口本身。
                 self._commit_editing_entry()
                 try:
-                    self._hotkey_win.focus_set()
+                    row.winfo_toplevel().focus_set()
                 except tk.TclError:        # 窗口已销毁
                     pass
                 cmd()
@@ -4176,9 +4714,10 @@ class SimpleGameTimer(object):
 
         plus = pad_button("+", lambda: spec["step"](+1))
 
-        self._tw[spec["key"]] = {"row": row, "val": val, "spec": spec,
-                                 "minus": minus, "plus": plus,
-                                 "commit": commit_entry}
+        st = self._tw if store is None else store
+        st[spec["key"]] = {"row": row, "val": val, "spec": spec,
+                           "minus": minus, "plus": plus,
+                           "commit": commit_entry}
 
     def _build_hotkey_row(self, parent, action, section="Hotkeys",
                           config_key=None, label=None,
@@ -4259,17 +4798,21 @@ class SimpleGameTimer(object):
 
     def _pick_row(self, action):
         # 捕获期间点别的行直接忽略,免得连点几下把 _capturing 改到另一项上
-        if self._capturing:
+        if self._capturing or getattr(self, "_ac_capturing_trigger", False):
             return
         self._begin_capture(action)
         self._hotkey_hint.set("请按下新键… (Esc 取消)")
 
     def _close_hotkey_window(self):
         # 关窗前把输入框里没提交的打字落定,别丢(比如打了「200」还没回车就点 ✕)
+        if (getattr(self, "_ac_capturing_trigger", False)
+                and getattr(self, "_ac_capture_key", "") == "game"):
+            self._ac_cancel_trigger_capture()
         self._commit_editing_entry()
         self._capturing = None
         self._hotkey_rows = {}
         self._hotkey_hint = None
+        self._ac_trig_rows.pop("game", None)
         if self._hotkey_win and self._hotkey_win.winfo_exists():
             self._hotkey_win.destroy()
         self._hotkey_win = None
